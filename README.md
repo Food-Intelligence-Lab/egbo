@@ -13,44 +13,88 @@ No API key is necessary for either the FormulateBench quickstart or exact paper
 figure reproduction. The released LLM trajectories and initial recipes are
 frozen so that results do not depend on future model or API changes.
 
-## FormulateBench in two minutes
+## Test your own method on FormulateBench
 
-Python 3.11-3.13 is supported for the benchmark. The pinned paper stack
-(`.[paper]`, used below to verify the paper) requires Python 3.12 or 3.13.
-
-To use only the benchmark, install it from GitHub without cloning:
+**1. Install** (Python 3.11-3.13; the only dependency is NumPy):
 
 ```bash
+python3 -m venv fb && source fb/bin/activate
 python3 -m pip install "git+https://github.com/Food-Intelligence-Lab/egbo.git"
 ```
 
-This installs the `formulatebench` package and command; the `examples/` files
-used below come with a clone. To work from a clone instead:
+**2. Write your method as one Python function.** The benchmark runs a loop of
+10 rounds. In each round it calls your function with every recipe tried so far
+and its score, and your function returns 3 new recipes to try. A recipe is a
+dict of ingredient name to fraction, with fractions summing to 1, for example
+`{"oat milk": 0.75, "coconut oil": 0.15, "pea protein": 0.10}`. Scores are
+losses: lower is better.
+
+Save this as `my_method.py` and replace the body with your idea:
+
+```python
+import numpy as np
+
+def propose(ctx):
+    # ctx.history                -> all recipes tried so far: .recipe and .observed_loss (noisy)
+    # ctx.best()                 -> the best of them
+    # ctx.task.ingredient_names  -> every allowed ingredient
+    # ctx.expert_ingredients     -> a smaller, sensible ingredient set to start from
+    # ctx.round, ctx.rounds      -> current round (your function is first called in round 2) and total
+    # ctx.rng, ctx.state         -> seeded random numbers; a dict that persists between rounds
+    # Return ctx.batch_size (= 3) recipes.
+    best = ctx.best().recipe          # example: randomly nudge the best recipe so far
+    names = list(best)
+    recipes = []
+    for _ in range(ctx.batch_size):
+        w = np.array([best[n] for n in names]) * np.exp(ctx.rng.normal(0, 0.3, len(names)))
+        recipes.append(dict(zip(names, w / w.sum())))
+    return recipes
+```
+
+**3. Try it on one task** (a few seconds; errors name the round and the problem):
 
 ```bash
-python3 -m venv .venv
-source .venv/bin/activate
-python3 -m pip install --upgrade pip
+formulatebench run my_method.py:propose --tasks dairy/yogurt --seeds 1 --out runs/test
+```
+
+**4. Run the full benchmark** (24 tasks x 10 seeds):
+
+```bash
+formulatebench run my_method.py:propose --name my-method --out runs/full --workers 8
+```
+
+**5. Compare with the paper's methods:**
+
+```bash
+formulatebench compare runs/full
+```
+
+This prints your method's average loss next to the paper's EGBO (about 0.48),
+the LLM-only arms (about 0.71), vanilla Bayesian optimization (about 0.70) and
+random search (about 0.90), with the number of the 24 tasks on which your
+method beats or loses to each.
+
+What the benchmark handles for you, so every method is compared fairly:
+round 1 is fixed (an LLM expert's first recipe plus two variations of it);
+scores your method sees include random measurement noise, the same draws for
+every method; and each run is scored by the *true* loss of the recipe your
+method would recommend, i.e. the best one it observed. Runs resume if
+interrupted. See [`formulateBench/README.md`](formulateBench/README.md#test-a-new-optimization-method)
+for options (no noise, a different expert, other round counts) and how the
+comparison statistics work.
+
+## Other FormulateBench commands
+
+From a clone of this repository:
+
+```bash
 python3 -m pip install -e .
 
-formulatebench list
-formulatebench describe dairy/yogurt
-formulatebench evaluate dairy/yogurt examples/yogurt_recipe.json
-formulatebench demo dairy/yogurt --budget 8
+formulatebench list                                   # the 24 tasks
+formulatebench describe dairy/yogurt                  # one task's details
+formulatebench evaluate dairy/yogurt examples/yogurt_recipe.json   # score one recipe
+formulatebench demo dairy/yogurt --budget 8           # tiny random-search demo
 ```
-
-To benchmark your own method under the paper's main protocol (10 rounds of 3
-recipes, observation noise, shared first round) and compare it with EGBO, the
-LLM arms and the conventional baselines:
-
-```bash
-formulatebench run examples/batched_method.py:propose --name my-method --out runs/mine
-formulatebench compare runs/mine
-```
-
-The evaluator has one required dependency, NumPy. It validates the recipe,
-computes its nutrient profile, and returns both raw and paper-normalized loss.
-Lower is better.
 
 Python usage:
 
@@ -66,8 +110,10 @@ result = task.evaluate({
 print(result.loss, result.normalized_loss)
 ```
 
+Python 3.11-3.13 is supported for the benchmark. The pinned paper stack
+(`.[paper]`, used below to verify the paper) requires Python 3.12 or 3.13.
 See [`formulateBench/README.md`](formulateBench/README.md) for the full task
-definition, the evaluation protocol, and how to write a method.
+definition and evaluation protocol.
 
 ## Verify the paper
 
