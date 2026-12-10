@@ -9,7 +9,9 @@ from pathlib import Path
 
 import numpy as np
 
+from . import __version__
 from .core import DOMAINS, RecipeError, TaskNotFoundError, get_task, list_tasks
+from .protocol import EXPERTS, INIT_MODES, SCHEMA_VERSION, Protocol, validate_record
 
 
 def _write_json(payload: object, output: Path | None) -> None:
@@ -85,6 +87,13 @@ def _command_demo(args: argparse.Namespace) -> None:
 
 def _command_validate_result(args: argparse.Namespace) -> None:
     payload = json.loads(args.result.read_text(encoding="utf-8"))
+    if isinstance(payload, dict) and payload.get("schema_version") == SCHEMA_VERSION:
+        validate_record(payload)
+        print(
+            f"VALID  {args.result}: {payload['task']}, {payload['method']}, seed={payload['seed']}, "
+            f"final normalized loss={payload['recommended_true_loss'][-1] / payload['normalizer']:.4f}"
+        )
+        return
     required = {"schema_version", "task", "method", "budget", "seed", "trajectory"}
     missing = sorted(required - set(payload))
     if missing:
@@ -117,12 +126,65 @@ def _command_validate_result(args: argparse.Namespace) -> None:
     )
 
 
+def _select_tasks(specs: list[str]) -> list[str]:
+    if not specs or specs == ["all"]:
+        return list(list_tasks())
+    out: list[str] = []
+    for spec in specs:
+        out.extend(list_tasks(spec) if spec in DOMAINS else [get_task(spec).id])
+    return list(dict.fromkeys(out))
+
+
+def _seed_list(spec: str) -> list[int]:
+    if "-" in spec:
+        lo, hi = spec.split("-", 1)
+        return list(range(int(lo), int(hi) + 1))
+    if "," in spec:
+        return [int(s) for s in spec.split(",")]
+    return list(range(int(spec)))
+
+
+def _command_run(args: argparse.Namespace) -> None:
+    from .runner import run_many
+
+    protocol = Protocol(
+        rounds=args.rounds, batch_size=args.batch_size, noise_level=args.noise,
+        init=args.init, expert=args.expert,
+    )
+    name = args.name or args.method.rsplit(":", 1)[-1]
+    run_many(
+        args.method, _select_tasks(args.tasks), _seed_list(args.seeds), protocol,
+        args.out, method_name=name, workers=args.workers, overwrite=args.overwrite,
+    )
+    if not protocol.is_paper_setting:
+        print("Note: no frozen paper results exist for this protocol; "
+              "`compare` will compare your methods with each other only.")
+    print(f"Next: formulatebench compare {args.out}")
+
+
+def _command_compare(args: argparse.Namespace) -> None:
+    from .compare import compare, format_table, load_results, plot
+
+    methods, protocol = load_results(args.results)
+    if args.focal:
+        match = [m for m in methods if m.name == args.focal]
+        if not match:
+            raise ValueError(f"no method named {args.focal!r}; found {[m.name for m in methods]}")
+        methods = match + [m for m in methods if m.name != args.focal]
+    result = compare(methods, protocol, include_reference=not args.no_reference)
+    print(format_table(result))
+    if args.json:
+        _write_json(result, args.json)
+    if args.plot:
+        print(f"Wrote {plot(result, args.plot)}")
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="formulatebench",
         description="Evaluate plant-based formulations on FormulateBench.",
     )
-    parser.add_argument("--version", action="version", version="FormulateBench 1.0.0")
+    parser.add_argument("--version", action="version", version=f"FormulateBench {__version__}")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     list_parser = subparsers.add_parser("list", help="list benchmark tasks")
@@ -152,6 +214,44 @@ def build_parser() -> argparse.ArgumentParser:
     )
     validate.add_argument("result", type=Path)
     validate.set_defaults(handler=_command_validate_result)
+
+    run = subparsers.add_parser(
+        "run",
+        help="run a method under the batched protocol (default: the paper's 10 x 3, noise 0.15)",
+        description=(
+            "Run METHOD on FormulateBench tasks. METHOD is `path/to/file.py:function` or "
+            "`package.module:function`; the function takes a formulatebench.Context and "
+            "returns ctx.batch_size recipes (dicts of ingredient -> fraction summing to 1)."
+        ),
+    )
+    run.add_argument("method", help="path/to/file.py:propose or package.module:propose")
+    run.add_argument("--tasks", nargs="*", default=["all"],
+                     help="task ids and/or domains (meat, dairy); default all 24")
+    run.add_argument("--seeds", default="10", help="N (seeds 0..N-1), A-B, or a,b,c; default 10")
+    run.add_argument("--out", type=Path, required=True, help="output directory")
+    run.add_argument("--name", help="method name recorded in results (default: function name)")
+    run.add_argument("--rounds", type=int, default=10)
+    run.add_argument("--batch-size", type=int, default=3)
+    run.add_argument("--noise", type=float, default=0.15,
+                     help="observation-noise sd as a fraction of the task normalizer")
+    run.add_argument("--init", choices=INIT_MODES, default="shared",
+                     help="shared: round 1 is the expert's recipe + 2 perturbations (paper); "
+                          "none: the method proposes round 1 too")
+    run.add_argument("--expert", choices=EXPERTS, default=EXPERTS[0],
+                     help="whose first recipe seeds round 1")
+    run.add_argument("--workers", type=int, default=1)
+    run.add_argument("--overwrite", action="store_true", help="rerun existing result files")
+    run.set_defaults(handler=_command_run)
+
+    cmp = subparsers.add_parser(
+        "compare", help="compare your results with each other and with the paper's methods"
+    )
+    cmp.add_argument("results", type=Path, nargs="+", help="result directories or files")
+    cmp.add_argument("--focal", help="method to compare everything against (default: first found)")
+    cmp.add_argument("--no-reference", action="store_true", help="omit the frozen paper methods")
+    cmp.add_argument("--json", type=Path, help="also write the comparison as JSON")
+    cmp.add_argument("--plot", type=Path, help="also write a per-round plot (needs matplotlib)")
+    cmp.set_defaults(handler=_command_compare)
     return parser
 
 
