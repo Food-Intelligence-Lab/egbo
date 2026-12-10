@@ -74,8 +74,90 @@ that do not sum to one raise `RecipeError` rather than being silently changed.
 
 ## Test a new optimization method
 
-Copy [`../examples/custom_method.py`](../examples/custom_method.py) and replace
-the candidate-proposal rule with your optimizer:
+The paper's main comparison mirrors the laboratory deployment, and
+`formulatebench run` applies it to any method:
+
+- **10 rounds of 3 recipes** (30 evaluations) on all 24 tasks, 10 seeds;
+- **observation noise** with sd = 0.15 x the task normalizer; the method sees
+  only noisy losses;
+- **round 1 is shared**: the LLM expert's first recipe plus two seeded
+  perturbations of it, identical for every method;
+- **scoring by the true loss of the recommended recipe**, i.e. the recipe with
+  the best *observed* loss so far, divided by the task normalizer.
+
+Every method receives the same noise draw at the same evaluation, and the
+draws are the ones the paper's EGBO arm received, so comparisons are paired.
+
+Write one function. It receives a `formulatebench.Context` and returns
+`ctx.batch_size` recipes (dicts of ingredient name to fraction, nonnegative and
+summing to 1):
+
+```python
+def propose(ctx):
+    # ctx.task                the FormulationTask (ingredient_names, dimension, ...)
+    # ctx.round, ctx.rounds   the round being proposed (from 2; round 1 is fixed)
+    # ctx.history             earlier Observation(round, recipe, observed_loss)
+    # ctx.best()              the best observation so far
+    # ctx.initial_recipe      the expert's first recipe
+    # ctx.expert_ingredients  its ingredient set (what EGBO optimizes over)
+    # ctx.rng, ctx.state      seeded randomness; a dict that persists across rounds
+    return [recipe_1, recipe_2, recipe_3]
+```
+
+Then run and compare (no API key, NumPy only):
+
+```bash
+formulatebench run examples/batched_method.py:propose --name local-search --out runs/local
+formulatebench compare runs/local --plot runs/local.png
+```
+
+`run` writes one JSON record per task and seed (schema 2.0: every recipe with
+its observed and true loss) and skips runs that already exist, so it can be
+resumed. Use `--workers N` to run in parallel. `compare` prints your method
+against the frozen paper runs of EGBO, the iterative LLM arms, vanilla BO,
+TuRBO and random search, all under the same protocol:
+
+```
+method                                       seeds    loss          95% CI  better  worse       p
+--------------------------------------------------------------------------------------------------
+local-search                                    10   0.568  [0.476, 0.670] (focal)
+EGBO [claude-opus-4.7] *                        10   0.481  [0.407, 0.556]       1     23   0.000
+...
+```
+
+The task is the unit of comparison: seeds are averaged within each task, the
+confidence interval is a bootstrap over tasks, and *better/worse* count tasks
+on which your method beats or loses to each row (p: Wilcoxon signed-rank over
+tasks). Pass several result directories to compare your own methods too;
+`--focal NAME` picks the method everything is compared against and `--json`
+saves the table.
+
+Protocol options: `--noise 0` (the paper's noiseless setting),
+`--expert openai/gpt-6.1-sol` or `google/gemini-4-argon` (round 1 from another
+LLM's recipe; the comparison then uses that LLM's frozen runs), and
+`--rounds`, `--batch-size` and `--init none` (the method also proposes round 1)
+for other settings. Frozen reference runs exist only for 10 x 3 with a shared
+round 1 at noise 0 or 0.15; `compare` refuses to mix protocols.
+
+The same harness from Python:
+
+```python
+from formulatebench import Protocol, run_method
+
+record = run_method("dairy/yogurt", propose, seed=0, protocol=Protocol())
+print(record["final_normalized_loss"])
+```
+
+[`../examples/egbo_method.py`](../examples/egbo_method.py) is the paper's
+batched EGBO arm written as such a method (it needs the paper stack). Given the
+paper runner's nutrient arrays it reproduces the frozen EGBO records bit for
+bit; with the public evaluator, last-bit differences in the losses are
+amplified by GP fitting, so individual runs differ but the aggregate matches.
+
+### One-at-a-time protocol (20 evaluations)
+
+The paper's earlier, noiseless protocol evaluates one recipe at a time.
+[`../examples/custom_method.py`](../examples/custom_method.py) is a template:
 
 ```bash
 python3 examples/custom_method.py \
@@ -87,7 +169,7 @@ python3 examples/custom_method.py \
 formulatebench validate-result method_result.json
 ```
 
-For a paper-style comparison:
+For a paper-style comparison under this protocol:
 
 1. run all 24 tasks with a budget of 20 evaluations;
 2. use 10 independent seeds for stochastic methods;
@@ -96,7 +178,7 @@ For a paper-style comparison:
    categories;
 5. use categories—not pooled seed-by-category records—as the uncertainty unit.
 
-The result template uses a small JSON format:
+The result format (schema 1.0) is:
 
 ```json
 {
@@ -111,7 +193,8 @@ The result template uses a small JSON format:
 }
 ```
 
-The machine-readable definition is [`result_schema.json`](result_schema.json).
+The machine-readable definitions of both formats are in
+[`result_schema.json`](result_schema.json).
 
 ## Reproduce the paper figures
 

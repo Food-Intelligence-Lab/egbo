@@ -30,6 +30,15 @@ formulatebench evaluate dairy/yogurt examples/yogurt_recipe.json
 formulatebench demo dairy/yogurt --budget 8
 ```
 
+To benchmark your own method under the paper's main protocol (10 rounds of 3
+recipes, observation noise, shared first round) and compare it with EGBO, the
+LLM arms and the conventional baselines:
+
+```bash
+formulatebench run examples/batched_method.py:propose --name my-method --out runs/mine
+formulatebench compare runs/mine
+```
+
 The evaluator has one required dependency, NumPy. It validates the recipe,
 computes its nutrient profile, and returns both raw and paper-normalized loss.
 Lower is better.
@@ -49,7 +58,7 @@ print(result.loss, result.normalized_loss)
 ```
 
 See [`formulateBench/README.md`](formulateBench/README.md) for the full task
-definition, evaluation protocol, and a template for testing a new optimizer.
+definition, the evaluation protocol, and how to write a method.
 
 ## Verify the paper
 
