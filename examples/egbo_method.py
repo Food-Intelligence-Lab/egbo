@@ -2,9 +2,10 @@
 
 Requires a checkout of this repository and the paper stack
 (`pip install -e '.[paper]'`). It follows the paper's batched EGBO arm step
-for step: given the paper runner's nutrient arrays it reproduces the frozen
-records in formulateBench/results/batched_r10_v1 bit for bit
-(formulateBench/tests/test_protocol.py checks this). With the public evaluator
+for step: given the paper runner's nutrient arrays it reproduces that runner
+bit for bit on the same machine (formulateBench/tests/test_protocol.py checks
+this), and on the machine that produced them, the frozen records in
+formulateBench/results/batched_r10_v1. With the public evaluator
 the losses differ from the paper runner's in the last bit (it parses the CSVs
 with pandas), and GP fitting amplifies that, so individual trajectories differ
 while the aggregate matches the paper.

@@ -140,23 +140,37 @@ def test_cli_run_validate_compare(tmp_path):
     assert "local" in shown and "EGBO" in shown
 
 
-def test_egbo_example_reproduces_frozen_records_exactly():
-    """With the paper runner's arrays, the EGBO example matches the paper bit for bit."""
+def test_egbo_example_matches_paper_runner_exactly(tmp_path):
+    """The EGBO example reproduces the paper's batched runner bit for bit.
+
+    Both run on the same machine, so the check does not depend on platform
+    floating point. (On the machine that produced them, both also match the
+    frozen records in results/batched_r10_v1 exactly.)
+    """
     pytest.importorskip("botorch")
     pytest.importorskip("pandas")
     sys.path.insert(0, str(ROOT / "formulateBench"))
     sys.path.insert(0, str(EXAMPLES))
+    import run_batched
     from run_noise_sweep import _setup
 
     import egbo_method
 
+    rounds, seed = 3, 0
+    out = tmp_path / "paper.json"
+    status = run_batched.run_task(("anthropic/claude-opus-4.7", None, "dairy", "yogurt", 0.15, "egbo",
+                                   seed, str(out), None, False, rounds))[1]
+    assert status == "ok", status
+    paper = json.loads(out.read_text())
+
+    # Use the paper runner's nutrient arrays (it parses the CSVs with pandas).
     fb, df, M, target, mask, *_ = _setup("dairy", "yogurt")
     task = get_task("dairy/yogurt")
     task._matrix, task._mean = M, M.mean(axis=0)
     sd = M.std(axis=0)
     task._sigma = np.where(sd > 0, sd, 1.0)
     task._target, task._z_target = target, (target - task._mean) / task._sigma
-    record = run_method(task, egbo_method.propose, seed=0)
-    frozen = _frozen("dairy/yogurt", 0)
-    assert [e["true_loss"] for e in record["evaluations"]] == frozen["true_loss"]
-    assert record["recommended_true_loss"] == frozen["recommended_true_loss"]
+    record = run_method(task, egbo_method.propose, seed=seed, protocol=Protocol(rounds=rounds))
+    assert [e["true_loss"] for e in record["evaluations"]] == paper["true_loss"]
+    assert [e["observed_loss"] for e in record["evaluations"]] == paper["observed_loss"]
+    assert record["recommended_true_loss"] == paper["recommended_true_loss"]
