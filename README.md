@@ -18,6 +18,15 @@ frozen so that results do not depend on future model or API changes.
 Python 3.11-3.13 is supported for the benchmark. The pinned paper stack
 (`.[paper]`, used below to verify the paper) requires Python 3.12 or 3.13.
 
+To use only the benchmark, install it from GitHub without cloning:
+
+```bash
+python3 -m pip install "git+https://github.com/Food-Intelligence-Lab/egbo.git"
+```
+
+This installs the `formulatebench` package and command; the `examples/` files
+used below come with a clone. To work from a clone instead:
+
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate

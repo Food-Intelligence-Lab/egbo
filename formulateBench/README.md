@@ -31,7 +31,13 @@ normalization used for cross-category plots.
 
 ## Install and inspect the tasks
 
-From the repository root:
+Install from GitHub (no clone needed):
+
+```bash
+python3 -m pip install "git+https://github.com/Food-Intelligence-Lab/egbo.git"
+```
+
+or, from the root of a clone:
 
 ```bash
 python3 -m pip install -e .
